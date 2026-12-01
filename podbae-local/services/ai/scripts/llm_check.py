@@ -15,8 +15,26 @@ from app.llm_refine import llm_active  # noqa: E402
 from app.llm_refine.ollama import OllamaProvider  # noqa: E402
 
 
+def gemini_check(cfg) -> int:
+    from app.llm_refine.gemini import GeminiProvider
+    if not cfg.gemini_api_key:
+        print("NOT READY: GEMINI_API_KEY is empty in .env (create a key in Google AI Studio).")
+        return 1
+    st = GeminiProvider().check()
+    st.update(refine_enabled=cfg.llm_refine_enabled, llm_active=llm_active(), ledger_provider="gemini-cloud")
+    print(json.dumps(st, indent=1))
+    if st["answers"]:
+        if not llm_active():
+            print("\nModel answers, but the LLM is OFF (kill switch): set INTEL_LLM_REFINE=true in .env.")
+        return 0
+    print(f"\nNOT READY: {st.get('error')}\n  check GEMINI_API_KEY, and GEMINI_MODEL={cfg.gemini_model} (try gemini-2.5-flash)")
+    return 1
+
+
 def main() -> int:
     cfg = get_settings()
+    if cfg.llm_provider.lower() == "gemini":
+        return gemini_check(cfg)
     p = OllamaProvider()
     st = p.check()
     st.update(provider=cfg.llm_provider, refine_enabled=cfg.llm_refine_enabled, llm_active=llm_active(),

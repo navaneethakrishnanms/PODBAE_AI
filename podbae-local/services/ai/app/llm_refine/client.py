@@ -67,6 +67,9 @@ def get_llm_provider():
     if cfg.llm_provider.lower() == "ollama":
         from .ollama import OllamaProvider
         return OllamaProvider()
+    if cfg.llm_provider.lower() == "gemini" and cfg.gemini_api_key:
+        from .gemini import GeminiProvider
+        return GeminiProvider()
     return None
 
 
@@ -130,10 +133,14 @@ def run(s: Session, task: str, prompt_version: str, instructions: str, blocks: d
         try:
             res = prov.chat(SYSTEM, text, payload, fmt)
         except RateLimited as exc:
-            # logged in its OWN transaction: the caller's session rolls back when Paused propagates, the pause must still count
-            from ..intel.db import session_scope
-            with session_scope() as s2:
-                _log(s2, task, prov, prompt_version, "rate_limited", attempt=attempt, entity=entity, error=str(exc))
+            # Commit in the CALLER's session (a second connection would wait forever on SQLite's write lock held by this one):
+            # the pause row survives the rollback that happens when Paused propagates. Work already flushed in this session is
+            # self-contained (one show / one batch), so committing it is safe.
+            _log(s, task, prov, prompt_version, "rate_limited", attempt=attempt, entity=entity, error=str(exc))
+            try:
+                s.commit()
+            except Exception:  # noqa: BLE001
+                s.rollback()
             raise Paused(str(exc)) from exc
         except ProviderUnavailable as exc:
             _log(s, task, prov, prompt_version, "unavailable", attempt=attempt, entity=entity, error=str(exc))

@@ -511,3 +511,62 @@ def test_verified_only_via_registrable_domain_never_by_name(db):
         assert out["linked"] == 0
         out = rv.sync_registrations(s, [{"advertiser_ref": "11", "domain": "shop.acme.com", "active_campaign": True}])
         assert out["linked"] == 1 and rv.brand_view(s, _brand(s))["registered"]
+
+
+# ───────────────────────── Gemini provider (Google AI Studio), mocked transport ─────────────────────────
+def test_gemini_structured_output_key_in_header_thoughts_dropped_and_quota_stops(db):
+    from app.llm_refine.gemini import GeminiProvider, QuotaExhausted
+    seen = []
+
+    def ok(req: httpx.Request):
+        seen.append(req)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "SECRET THOUGHT", "thought": True},
+                                                                               {"text": '{"ok": true}'}]}}],
+                                         "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 4, "thoughtsTokenCount": 2}})
+    get_settings().llm_rate_per_min = 0
+    p = GeminiProvider(api_key="TESTKEY", model="gemini-2.5-flash", transport=httpx.MockTransport(ok), sleep=lambda s: None)
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    r = p.chat("sys", "prompt", prepare({"show_title": "x"}), schema)
+    body = json.loads(seen[0].content)
+    assert r.text == '{"ok": true}' and "SECRET" not in r.text and (r.tokens_in, r.tokens_out) == (11, 6)
+    assert body["generationConfig"]["responseJsonSchema"] == schema and body["generationConfig"]["temperature"] == 0
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}          # low reasoning on 2.x
+    assert seen[0].headers["x-goog-api-key"] == "TESTKEY" and "TESTKEY" not in str(seen[0].url)   # key never in the URL
+    p.chat("sys", "prompt", prepare({"show_title": "x"}), "json")
+    assert "responseJsonSchema" not in json.loads(seen[-1].content)["generationConfig"]     # json-mode fallback
+    with pytest.raises(Exception):
+        p.chat("sys", "raw", "not filtered", "json")
+    quota = GeminiProvider(api_key="K", model="gemini-2.5-flash", sleep=lambda s: None, transport=httpx.MockTransport(
+        lambda r: httpx.Response(429, json={"error": {"message": "Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel"}})))
+    with pytest.raises(QuotaExhausted):
+        quota.chat("s", "t", prepare({"show_title": "x"}), "json")
+    n = {"c": 0}
+
+    def flaky(req):
+        n["c"] += 1
+        return httpx.Response(429, json={"error": {"message": "slow down", "details": [{"retryDelay": "3s"}]}}) if n["c"] == 1 \
+            else ok(req)
+    sl = []
+    GeminiProvider(api_key="K", model="m", sleep=sl.append, transport=httpx.MockTransport(flaky)).chat("s", "t", prepare({"show_title": "x"}), "json")
+    assert sl == [3.0]                                                                     # honours the server's retryDelay
+
+
+def test_gemini_selected_by_config_and_goes_through_privacy_filter(db, monkeypatch):
+    from app.llm_refine import gemini as gm
+    cfg = get_settings()
+    old = (cfg.llm_provider, cfg.llm_refine_enabled, cfg.gemini_api_key, cfg.llm_rate_per_min)
+    sent = []
+    monkeypatch.setattr(gm.GeminiProvider, "_post", lambda self, body: (sent.append(json.dumps(body)) or httpx.Response(
+        200, json={"candidates": [{"content": {"parts": [{"text": '{"style": "unknown", "evidence": []}'}]}}]})))
+    try:
+        cfg.llm_provider, cfg.llm_refine_enabled, cfg.gemini_api_key, cfg.llm_rate_per_min = "gemini", True, "K", 0
+        assert isinstance(client.get_llm_provider(), gm.GeminiProvider)
+        with session_scope() as s:
+            show_with_eps(s, description="Mail host@x-show.com for bookings. A show about sleep.")
+            assert layer1.refine_show(s, "shw_x", ["style"])["style"]["status"] == "ok"
+            assert s.scalar(select(LlmCall.provider).limit(1)) == "gemini-cloud"
+        assert sent and "x-show.com" not in sent[0]
+        cfg.llm_provider = "mock"
+        assert client.get_llm_provider() is None                                           # kill switch
+    finally:
+        cfg.llm_provider, cfg.llm_refine_enabled, cfg.gemini_api_key, cfg.llm_rate_per_min = old

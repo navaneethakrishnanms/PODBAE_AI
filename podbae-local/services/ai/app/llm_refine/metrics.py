@@ -21,8 +21,18 @@ def _p(vals: list[int], q: float) -> int | None:
     return v[min(len(v) - 1, int(q * len(v)))]
 
 
-def call_metrics(s: Session) -> dict:
-    rows = list(s.scalars(select(LlmCall)))
+def current_model() -> str | None:
+    """The model whose results we report (an earlier model's leftover rows are not mixed into the numbers)."""
+    from .client import get_llm_provider
+    p = get_llm_provider() if llm_active() else None
+    return p.model_version if p else None
+
+
+def call_metrics(s: Session, model: str | None = None) -> dict:
+    q = select(LlmCall)
+    if model:
+        q = q.where(LlmCall.model == model)
+    rows = list(s.scalars(q))
     by: dict[str, list[LlmCall]] = defaultdict(list)
     for r in rows:
         by[r.task].append(r)
@@ -50,7 +60,7 @@ def call_metrics(s: Session) -> dict:
 def status() -> dict:
     cfg = get_settings()
     return {"llm_active": llm_active(), "provider": cfg.llm_provider, "refine_enabled": cfg.llm_refine_enabled,
-            "phrasing_enabled": cfg.llm_phrasing_enabled, "model": cfg.ollama_model if cfg.llm_provider == "ollama" else None,
+            "phrasing_enabled": cfg.llm_phrasing_enabled, "model": cfg.ollama_model if cfg.llm_provider == "ollama" else cfg.gemini_model if cfg.llm_provider == "gemini" else None,
             "base_url": cfg.ollama_base_url if cfg.llm_provider == "ollama" else None, "confidence_cap": cfg.llm_conf_cap,
             "rate_per_min": cfg.llm_rate_per_min, "phrase_daily_calls": cfg.llm_phrase_daily_calls,
             "kill_switches": "LLM_PROVIDER=mock or INTEL_LLM_REFINE=false -> exact Phase 3 behaviour"}
@@ -59,8 +69,10 @@ def status() -> dict:
 def _pair(s: Session, sid: str, field: str):
     """(rule value, llm value) for one field; llm only from live method='llm' rows."""
     rows = live_rows(s, "show", sid, field, include_llm=True)
+    cm = current_model()
     rule = sorted([r for r in rows if r.method != "llm"], key=lambda r: -r.fetched_at.timestamp())
-    llm = sorted([r for r in rows if r.method == "llm"], key=lambda r: -r.fetched_at.timestamp())
+    llm = sorted([r for r in rows if r.method == "llm" and (not cm or (r.model_version or "").startswith(cm + "/"))],
+                 key=lambda r: -r.fetched_at.timestamp())
     return (rule[0].value_json if rule else None), (llm[0].value_json if llm else None)
 
 

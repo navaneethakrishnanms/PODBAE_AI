@@ -72,6 +72,9 @@ class Settings:
     # Ollama (local or cloud model behind the local Ollama daemon)
     ollama_base_url: str = field(default_factory=lambda: os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/"))
     ollama_model: str = field(default_factory=lambda: os.environ.get("OLLAMA_MODEL", "gpt-oss:120b-cloud"))
+    # Google Gemini (Google AI Studio key). LLM_PROVIDER=gemini
+    gemini_api_key: str | None = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY") or None)
+    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"))
     llm_timeout: float = field(default_factory=lambda: _f("LLM_TIMEOUT_SECONDS", 180))
     llm_think: str = field(default_factory=lambda: os.environ.get("LLM_THINK", "low"))   # only sent to models that can think
     llm_num_ctx: int = field(default_factory=lambda: int(_f("LLM_NUM_CTX", 8192)))

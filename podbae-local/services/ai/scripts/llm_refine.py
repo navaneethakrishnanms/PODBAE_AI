@@ -50,6 +50,10 @@ def main() -> int:
                 out["sponsors"] = run_sponsor(sp, a.limit)
             break
         except Paused as exc:      # rate limited: wait and resume (cached answers are not re-sent)
+            if "daily quota" in str(exc):
+                print(f"STOPPED: {exc}. Everything finished so far is saved; run the same command after the quota resets.", flush=True)
+                out["stopped"] = str(exc)
+                break
             print(f"paused: {exc}; resuming in {a.pause}s", flush=True)
             time.sleep(a.pause)
     out["seconds"] = round(time.time() - t0, 1)

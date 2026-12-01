@@ -194,8 +194,22 @@ def llm() -> None:
     if prov == "mock" or not on:
         rec("PASS", "LLM", f"off (LLM_PROVIDER={prov}, INTEL_LLM_REFINE={str(on).lower()}): exact Phase 3 behaviour, no LLM calls")
         return
+    if prov == "gemini":
+        key = (_ENV.get("GEMINI_API_KEY") or "").strip()
+        model = (_ENV.get("GEMINI_MODEL") or "gemini-2.5-flash").split("#")[0].strip()
+        if not key:
+            rec("WARN", "LLM (gemini)", "GEMINI_API_KEY is empty", "create a key in Google AI Studio and put it in .env")
+            return
+        req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}", headers={"x-goog-api-key": key})
+        try:
+            urllib.request.urlopen(req, timeout=15).read()
+            rec("PASS", "LLM (gemini)", f"key valid, model {model} available")
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", type(exc).__name__)
+            rec("WARN", "LLM (gemini)", f"{model}: {code}", "check GEMINI_API_KEY / GEMINI_MODEL, or set LLM_PROVIDER=mock")
+        return
     if prov != "ollama":
-        rec("WARN", "LLM", f"provider {prov!r} is not supported by the Phase 4 refiners", "LLM_PROVIDER=ollama or mock")
+        rec("WARN", "LLM", f"provider {prov!r} is not supported by the Phase 4 refiners", "LLM_PROVIDER=gemini, ollama or mock")
         return
     base = (_ENV.get("OLLAMA_BASE_URL") or "http://localhost:11434").split("#")[0].strip().rstrip("/")
     model = (_ENV.get("OLLAMA_MODEL") or "gpt-oss:120b-cloud").split("#")[0].strip()

@@ -137,10 +137,10 @@ def map_class(raw: str, rule: str) -> str:
     return raw
 
 
-def classify_uncertain(s: Session, limit: int | None = None, batch: int = 6, force: bool = False) -> dict:
+def classify_uncertain(s: Session, limit: int | None = None, batch: int = 10, force: bool = False) -> dict:
     q = select(SponsorshipEvent).where(SponsorshipEvent.cls == "uncertain", SponsorshipEvent.verification_status == "auto")
     if not force:
-        q = q.where(SponsorshipEvent.llm_task.is_(None))
+        q = q.where(SponsorshipEvent.llm_task.is_(None) | (SponsorshipEvent.llm_version != _version(PV["uncertain_classify"])))   # new model / prompt -> redo
     evs = list(s.scalars(q.order_by(SponsorshipEvent.id)))[: limit or None]
     stats = Counter()
     for i in range(0, len(evs), batch):
@@ -151,13 +151,15 @@ def classify_uncertain(s: Session, limit: int | None = None, batch: int = 6, for
         if not out.ok:
             continue
         got = {v.id: v for v in out.value.items}
+        cur = _version(PV["uncertain_classify"])
         for e in chunk:
             v = got.get(e.id)
-            if v is None:
-                stats["no_answer"] += 1
-                continue
-            if not _quote_ok(v.quote, out, e.id):
-                stats["quote_not_verbatim"] += 1
+            ok = v is not None and _quote_ok(v.quote, out, e.id)
+            if not ok:
+                stats["no_answer" if v is None else "quote_not_verbatim"] += 1
+                if e.llm_version and e.llm_version != cur:      # an older model's verdict is not kept when the new one cannot confirm it
+                    e.llm_cls = e.llm_raw_cls = e.llm_reason = e.llm_quote = e.llm_task = e.llm_version = None
+                    e.llm_flag = False
                 continue
             e.llm_raw_cls, e.llm_cls = v.cls, map_class(v.cls, e.rule)
             e.llm_reason, e.llm_quote = v.reason[:300], v.quote[:300]
@@ -198,12 +200,12 @@ def organic_sample(s: Session, n: int, seed: int = 4) -> list[int]:
     return out
 
 
-def audit_organic(s: Session, n: int | None = None, batch: int = 8, force: bool = False) -> dict:
+def audit_organic(s: Session, n: int | None = None, batch: int = 12, force: bool = False) -> dict:
     n = n or get_settings().llm_organic_sample
     ids = organic_sample(s, n)
     stats = Counter()
     todo = [s.get(SponsorshipEvent, i) for i in ids]
-    todo = [e for e in todo if e is not None and (force or e.llm_task != "organic_audit")]
+    todo = [e for e in todo if e is not None and (force or e.llm_task != "organic_audit" or e.llm_version != _version(PV["organic_audit"]))]
     for i in range(0, len(todo), batch):
         chunk = todo[i:i + batch]
         out = client.run(s, "organic_audit", PV["organic_audit"], AUDIT_TASK, _blocks(s, chunk), AuditOut,
@@ -304,7 +306,7 @@ def categorize_brands(s: Session, limit: int | None = None, force: bool = False)
     cats = seeds()["categories"]
     q = select(Brand).where(Brand.merged_into.is_(None), Brand.status == "active", Brand.category_method.notin_(("manual", "override")))
     if not force:
-        q = q.where(Brand.llm_categories_version.is_(None))
+        q = q.where(Brand.llm_categories_version.is_(None) | (Brand.llm_categories_version != _version(PV["brand_categories"])))
     brands = list(s.scalars(q.order_by(Brand.n_shows.desc(), Brand.id)))[: limit or None]
     menu = {cid: (c["label"] + (" [sensitive]" if c.get("sensitive") else "")) for cid, c in cats.items()}
     stats = Counter()

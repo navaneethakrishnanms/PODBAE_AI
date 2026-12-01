@@ -32,7 +32,7 @@ def llm_status(check: bool = False) -> JSONResponse:
 @router.get("/admin/llm/metrics")
 def llm_metrics() -> JSONResponse:
     with session_scope() as s:
-        return safe({**m.status(), "calls": m.call_metrics(s), "layer1": m.corpus_comparison(s)})
+        return safe({**m.status(), "calls": m.call_metrics(s, m.current_model()), "layer1": m.corpus_comparison(s)})
 
 
 @router.post("/admin/llm/run")

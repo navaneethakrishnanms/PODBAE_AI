@@ -37,7 +37,7 @@ class _Strict(BaseModel):
 
 class Quote(_Strict):
     source: str = Field(max_length=60)
-    quote: str = Field(max_length=300)
+    quote: str = Field(max_length=600)        # long quotes are accepted; evidence is trimmed to 300 when stored
 
 
 class StyleOut(_Strict):
@@ -244,7 +244,7 @@ def refine_guests(s: Session, show: Show) -> dict:
 
 # ───────────────────────── topics ─────────────────────────
 TOPIC_TASK = ("Which topics from the candidate list does this podcast clearly cover that are NOT already known? Propose at most "
-              "3, using ONLY ids from 'candidate_topics'. For each, give at least 2 quotes copied exactly from 2 DIFFERENT data "
+              "3, using ONLY ids from 'candidate_topics'. For each, give at least 2 short quotes (at most 25 words each) copied exactly from 2 DIFFERENT data "
               "blocks (an episode or the show description) that show the topic. If none qualify, return an empty list.")
 
 

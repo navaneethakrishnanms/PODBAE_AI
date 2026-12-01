@@ -45,8 +45,9 @@ def layer1_examples(s) -> dict:
     llm_src = {x.id for x in s.scalars(select(Source).where(Source.kind == "llm"))}
     out: dict[str, list] = {}
     for field, key in (("conversational_style", "style"), ("guests_present", "guests"), ("topics", "topics")):
-        rows = list(s.scalars(select(Provenance).where(Provenance.field == field, Provenance.method == "llm",
-                                                       Provenance.superseded_by.is_(None))))
+        rows = [p for p in s.scalars(select(Provenance).where(Provenance.field == field, Provenance.method == "llm",
+                                                             Provenance.superseded_by.is_(None)))
+                if (p.model_version or "").startswith((m.current_model() or "") + "/")]
         ex = []
         for p in _sample(rows):
             sh = s.get(Show, p.entity_id)
@@ -152,7 +153,8 @@ def main() -> int:
     startup(use_alembic=True, start_worker=False)
     with session_scope() as s:
         cache_blobs = [json.dumps(c.output) for c in s.scalars(select(LlmCache))]
-        out = {"llm_active": llm_active(), "status": m.status(), "calls": m.call_metrics(s), "layer1": m.corpus_comparison(s),
+        out = {"llm_active": llm_active(), "model": m.current_model(), "status": m.status(),
+               "calls": m.call_metrics(s, m.current_model()), "layer1": m.corpus_comparison(s),
                "layer1_human_accuracy": human_accuracy(s), "layer1_examples": layer1_examples(s), "sponsors": sponsors(s),
                "phrasing": phrasing(s),
                "privacy": {"cached_outputs": len(cache_blobs), "outputs_with_email": sum(1 for b in cache_blobs if EMAIL.search(b))}}
